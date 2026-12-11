@@ -1,0 +1,75 @@
+diff --git a/src/tensorfold/families/deepseek_v41/cuda/engine.py b/src/tensorfold/families/deepseek_v41/cuda/engine.py
+--- a/src/tensorfold/families/deepseek_v41/cuda/engine.py
++++ b/src/tensorfold/families/deepseek_v41/cuda/engine.py
+@@ -1,3 +1,4 @@
++# Spark patch: keep the logical context limit with one active request and an aligned physical pool.
+ """DeepSeek-V4.1 on TF_TP_WORLD ranks behind TensorFold's CUDA server: rank 0 serves, the others mirror each request.
+ 
+ One request at a time. Sampling is keyed by (seed, position, token) on the gathered logits, which every rank holds
+@@ -121,13 +122,15 @@
+         if self.concurrent:
+             import sys
+ 
+-            from .multi import MultiDecoder
++            from .multi import MultiDecoder, ALIGN
++            from .rounds import MAX_ROWS
+ 
+             # the scheduler thread shares the GIL with every reply's HTTP thread: at Python's default 5 ms switch
+             # interval it waited ~10 ms a round for the GIL between rounds (4 streams); 0.5 ms hands it back sooner
+             sys.setswitchinterval(float(os.environ.get("TF_DS_SWITCH_INTERVAL") or 0.0005))
+ 
+-            self.multi = MultiDecoder(self, slots=int(parallel), cap=self.limit + self.max_rows + 8)
++            physical = ((self.limit + MAX_ROWS + 8 + 4 + ALIGN - 1) // ALIGN) * ALIGN
++            self.multi = MultiDecoder(self, slots=int(parallel), cap=physical)
+             mu = self.multi                              # the warm-up's prompts run on slot 0 over the whole window
+             self.sc = self.model.pool_view(mu.pool, 0, 0, mu.extents.total)
+             self.dc = mu.slots[0].dc
+@@ -157,8 +160,8 @@
+             if rank == 0:
+                 from tensorfold.cuda.scheduler import Scheduler
+ 
+-                self.scheduler = Scheduler(self.multi, max_streams=int(parallel))
+-                print(f"[tensorfold] --parallel {int(parallel)}: {int(parallel)} streams share one window of "
++                self.scheduler = Scheduler(self.multi, max_streams=1)
++                print(f"[tensorfold] kept prompts, one active request, logical context {self.limit}, shared pool of "
+                       f"{self.multi.extents.total} tokens (an extent each)", flush=True)
+         self._memory_ceiling()
+         if rank == 0:
+diff --git a/src/tensorfold/families/deepseek_v41/cuda/multi.py b/src/tensorfold/families/deepseek_v41/cuda/multi.py
+--- a/src/tensorfold/families/deepseek_v41/cuda/multi.py
++++ b/src/tensorfold/families/deepseek_v41/cuda/multi.py
+@@ -1,3 +1,4 @@
++# Spark patch: bound logical context and bind worker sockets on the configured interface.
+ """DeepSeek-V4.1's concurrent decoding (``--parallel N``): up to N requests on the lane at once, every live stream's
+ verify window in one forward a round, each reply exactly its solo run.
+ 
+@@ -170,7 +171,7 @@
+ 
+         self.rank, self.world, self.socks = rank, world, []
+         if rank == 0:
+-            self.server = socket.create_server(("0.0.0.0", 0))
++            self.server = socket.create_server((host, 0))
+             store.set(self.KEY, str(self.server.getsockname()[1]))
+         else:
+             self.server = None
+@@ -238,7 +239,7 @@
+         self.lock = threading.Lock()
+         self.socks: list = []
+         if rank == 0:
+-            server = socket.create_server(("0.0.0.0", 0))
++            server = socket.create_server((host, 0))
+             store.set(self.KEY, str(server.getsockname()[1]))
+ 
+             def accept() -> None:
+@@ -721,9 +722,9 @@
+ 
+         if s.constraint is not None or s.probabilities is not None:
+             raise ValueError("structured output and logprobs are not served with --parallel on DeepSeek-V4.1")
+-        room = self.extents.total - len(s.prompt) - self.max_rows - 8 - 4
++        room = min(self.e.limit, self.extents.total - self.max_rows - 8 - 4) - len(s.prompt)
+         if room < 1:
+-            raise ValueError(f"a prompt of {len(s.prompt)} tokens leaves no room in the {self.extents.total}-token "
++            raise ValueError(f"a prompt of {len(s.prompt)} tokens leaves no room in the {self.e.limit}-token "
+                              "context")
+         s.count = max(1, min(s.count, room))
+         if not self.free:

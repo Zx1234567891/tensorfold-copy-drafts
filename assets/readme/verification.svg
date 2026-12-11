@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="344" viewBox="0 0 1200 344" role="img" aria-labelledby="title desc">
+  <title id="title">Copy Drafts 的一次目标模型验证</title>
+  <desc id="desc">输入原文提出展览、将于、六月、开幕四个示意片段。目标模型接受前两项，第三项选择七月，剩余候选丢弃。</desc>
+  <rect width="1200" height="344" rx="12" fill="#102725"/>
+  <g font-family="system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif">
+    <text x="44" y="78" fill="#F0F9F3" font-weight="700" font-size="53">Copy Drafts</text>
+    <text x="1155" y="75" fill="#B1C9C0" font-family="ui-monospace, Consolas, monospace" font-size="23" text-anchor="end">DeepSeek V4.1 Flash · TP2</text>
+    <path d="M44 103 H1156" stroke="#43655F" stroke-width="2"/>
+    <g font-size="27" fill="#B1C9C0">
+      <text x="44" y="171">原文候选</text>
+      <text x="44" y="260">目标验证</text>
+    </g>
+    <g id="candidate-row" text-anchor="middle" font-weight="650" font-size="34">
+      <g fill="#223F3C" stroke="#4F706A" stroke-width="2">
+        <rect x="230" y="125" width="195" height="66" rx="7"/>
+        <rect x="444" y="125" width="195" height="66" rx="7"/>
+        <rect x="658" y="125" width="195" height="66" rx="7"/>
+        <rect x="872" y="125" width="195" height="66" rx="7"/>
+      </g>
+      <g fill="#ECF5F0">
+        <text x="327" y="170">展览</text><text x="541" y="170">将于</text>
+        <text x="755" y="170">六月</text><text x="969" y="170">开幕</text>
+      </g>
+    </g>
+    <g id="verified-prefix" text-anchor="middle" font-size="34" font-weight="650">
+      <rect x="230" y="214" width="195" height="66" rx="7" fill="#B1EBCD"/>
+      <rect x="444" y="214" width="195" height="66" rx="7" fill="#B1EBCD"/>
+      <rect x="658" y="214" width="195" height="66" rx="7" fill="#F3BF87"/>
+      <g fill="#162C26"><text x="327" y="259">展览</text><text x="541" y="259">将于</text><text x="755" y="259">七月</text></g>
+      <path d="M872 247 H1067" stroke="#486860" stroke-width="2" stroke-dasharray="7 8"/>
+    </g>
+    <path d="M231 292 V298 H638 V292 M659 292 V298 H852 V292" fill="none" stroke="#6D9286" stroke-width="2"/>
+    <g text-anchor="middle" font-size="19" fill="#C5DAD1">
+      <text x="435" y="324">接受匹配前缀</text><text x="755" y="324">采用目标结果</text>
+    </g>
+  </g>
+</svg>

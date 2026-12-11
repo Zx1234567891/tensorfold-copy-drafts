@@ -1,0 +1,138 @@
+diff --git a/src/tensorfold/families/deepseek_v41/cuda/multi.py b/src/tensorfold/families/deepseek_v41/cuda/multi.py
+--- a/src/tensorfold/families/deepseek_v41/cuda/multi.py
++++ b/src/tensorfold/families/deepseek_v41/cuda/multi.py
+@@ -1,3 +1,4 @@
++# Spark patch: propose text spans from this request and verify them with the target model.
+ # Spark patch: bound logical context and bind worker sockets on the configured interface.
+ """DeepSeek-V4.1's concurrent decoding (``--parallel N``): up to N requests on the lane at once, every live stream's
+ verify window in one forward a round, each reply exactly its solo run.
+@@ -42,6 +43,60 @@
+ from tensorfold.cuda.streams import Stream
+ 
+ from .model import RAW
++
++"""Request-local prompt lookup. Proposals only, target sampler always verifies."""
++
++class CopyDrafts:
++    # One pending row plus up to 15 proposals fits the original 16-row decode
++    # graphs, target and DSpark rollback rings, and existing prefill snapshots.
++    MIN = 8
++    WIDTH = 15
++
++    def __init__(self, prompt):
++        import numpy as np
++        self.np = np
++        self.prompt = prompt
++        self.rounds = self.proposed = self.accepted = self.last = 0
++        # A 64-bit fingerprint of the last four tokens. Confirm matches in full
++        # below. Stable ordering breaks ties by the most recent occurrence.
++        a = np.asarray(prompt, dtype=np.uint64)
++        keys = ((a[:-3] * 1000003 + a[1:-2]) * 1000003 + a[2:-1]) * 1000003 + a[3:]
++        self.idx = np.argsort(keys, kind="stable")
++        self.keys = keys[self.idx]
++
++    def suggest(self, out, remaining, rows):
++        if len(out) < self.MIN or remaining < 5:
++            return []
++        n = min(self.WIDTH if self.last >= 6 else 7, remaining - 1, rows - 1)
++        if n < 4:
++            return []
++        key = 0
++        for t in out[-4:]:
++            key = (key * 1000003 + int(t)) & ((1 << 64) - 1)
++        key = self.np.uint64(key)
++        hi = int(self.keys.searchsorted(key, side="right"))
++        p, best, pos = self.prompt, self.MIN - 1, 0
++        for j in range(hi - 1, max(-1, hi - 33), -1):
++            if self.keys[j] != key:
++                break
++            end = int(self.idx[j]) + 4
++            if end < self.MIN or len(p) - end < 4 or p[end-self.MIN:end] != out[-self.MIN:]:
++                continue
++            size = self.MIN
++            while size < min(64, len(out), end) and p[end-size-1] == out[-size-1]:
++                size += 1
++            if size > best:
++                best, pos = size, end
++                if best == min(64, len(out)):
++                    break
++        return [int(t) for t in p[pos:pos+n]] if pos else []
++
++    def record(self, n, accepted):
++        self.rounds += 1
++        self.proposed += n
++        self.accepted += accepted
++        self.last = accepted
++
+ 
+ # the most drafts a stream verifies a round by how many streams decode ("5,5,3,3": up to the drafter's block of five
+ # alone or beside one other, three at three or four streams: 16 rows at four), capped by the engine's --mtp-drafts
+@@ -790,6 +845,9 @@
+                                       if start + pic.tokens > cut])
+                 image = (later, e._share_rows(rows, len(later)))
+             s.draft = bool(s.draft) and e.drafter is not None
++            # Both ranks see positions even for a fully cached image span.
++            s.copy_drafts = (CopyDrafts(list(s.prompt))
++                             if s.draft and not positions and len(s.prompt) >= 12 else None)
+             snap = None
+             if KEEP:
+                 marks = self._marks(len(s.prompt))
+@@ -950,7 +1008,12 @@
+         try:
+             ta0 = time.perf_counter()
+             _ht("round start")
+-            self._agree("round", [self._shape(), k])
++            # Decide before any rank takes a different collective path.
++            copies = []
++            if len(live) == 1 and k and live[0].copy_drafts is not None:
++                stream = live[0]
++                copies = stream.copy_drafts.suggest(stream.out, stream.count - len(stream.out), self.max_rows)
++            self._agree("round", [self._shape(), k, copies])
+             _ht("agreed")
+             if ROUND_STATS:
+                 torch.cuda.synchronize()
+@@ -972,7 +1035,9 @@
+                                            s.pending] for s in live])
+             proposed, confs = {}, {}
+             _ht("touched")
+-            if drafting:
++            if copies:
++                proposed[live[0].sid] = copies
++            elif drafting:
+                 rows = self._drafts([s.pending for s in drafting], [s.st.sc.length for s in drafting],
+                                     [s.st.index for s in drafting])
+                 conf_rows = self.drafters[len(drafting)].last_conf
+@@ -1021,7 +1086,7 @@
+                 a = 0
+                 while a < len(drafts) and drafts[a] == target[a]:
+                     a += 1
+-                if CONF_LOG and drafts:
++                if CONF_LOG and drafts and not copies:
+                     import math
+ 
+                     cf = confs.get(s.sid, [])
+@@ -1046,6 +1111,9 @@
+                         new = new[:i + 1]
+                         break
+                 new = new[:s.count - len(s.out)]
++                # Count only verified proposals actually retained after EOS and length limits.
++                if copies:
++                    s.copy_drafts.record(len(drafts), min(a, len(new)))
+                 s.per_round = 0.75 * getattr(s, "per_round", 2.0) + 0.25 * len(new)
+                 s.pending = new[-1]
+                 s.take(new, ends)
+@@ -1142,6 +1210,14 @@
+             s = self.streams.pop(sid, None)
+             if s is None:
+                 continue
++            if self.e.rank == 0:
++                c = getattr(s, "copy_drafts", None)
++                print("[copy-drafts] " + json.dumps(dict(
++                    sid=s.sid, eligible=c is not None, rounds=c.rounds if c else 0,
++                    proposed=c.proposed if c else 0, accepted=c.accepted if c else 0,
++                    prompt_tokens=len(s.prompt), output_tokens=len(s.out), total_rounds=s.rounds,
++                    cached_tokens=s.cached)), flush=True)
++            s.copy_drafts = None
+             if KEEP and getattr(s, "snaps", None):
+                 self._keep(s)
+             else:
