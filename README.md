@@ -1,6 +1,12 @@
 # TensorFold Copy Drafts
 
-双 NVIDIA DGX Spark 上的 DeepSeek V4.1 Flash 推理补丁。论文校样往往只改几处字，大段正文仍来自输入原稿。Copy Drafts 在当前请求中找到这些原文片段，提出后续 token，由目标模型一轮验证多个位置。
+双 NVIDIA DGX Spark 上的 DeepSeek V4.1 Flash 推理引擎，基于 Apache 2.0 许可的 TensorFold 和 BertholomusAI 的 TP2 分支。论文校样往往只改几处字，大段正文仍来自输入原稿。Copy Drafts 在当前请求中找到这些原文片段，提出后续 token，由目标模型一轮验证多个位置。[已修改的完整引擎包](engine/) · [解码器源码](engine/src/tensorfold/families/deepseek_v41/cuda/multi.py) · [上游与第三方归属](engine/NOTICE)
+
+克隆后，在具备 Python 3.11+ 和 NumPy 1.26+ 的环境中，从仓库根目录一条命令验证 Copy Drafts。
+
+```bash
+python -B tests/test_copy_drafts.py engine
+```
 
 ![复制原文候选后逐位置验证：目标模型在六月处选择七月，保留此前通过的前缀。词块仅示意，实际匹配基于 token ID。](assets/readme/verification.svg)
 
@@ -20,7 +26,9 @@
 
 ## 在本地验证补丁
 
-在任意能运行 Git、Python 3.11+ 和 NumPy 的机器上，先在两个相邻目录准备本仓库和干净的 TensorFold 检出。以下命令从本仓库根目录执行，使用 Bash。
+直接使用上方的 `engine/` 即可浏览、测试和构建已修改源码。[wheel 构建说明](engine/README.md#构建和使用)
+
+如需独立复核每个改动，可在干净的固定上游上重放补丁。以下命令从本仓库根目录执行，使用 Bash、Git 和 Python 3.11+。
 
 ```bash
 set -e
@@ -39,6 +47,6 @@ python3 -B tests/test_copy_drafts.py ../TensorFold
 
 ## 项目关系与许可
 
-[Spark Switcher](https://github.com/Zx1234567891/spark-switcher) 负责启停模型和打开客户端。此仓库交付可应用到固定 TensorFold 源码的补丁。Pico TP2 属于另行评估的移植路线，其思考预算行为与本方案有差异。[Pico 实验概要](docs/measurements.md#pico-tp2)
+[Spark Switcher](https://github.com/Zx1234567891/spark-switcher) 负责启停模型和打开客户端。此仓库交付包含 Copy Drafts 的引擎源码与对应补丁。Pico TP2 属于另行评估的移植路线，其思考预算行为与本方案有差异。[Pico 实验概要](docs/measurements.md#pico-tp2)
 
 TensorFold 及其 DeepSeek TP2 分支的原作者、修改记录和适用许可见 [NOTICE](NOTICE)、[Apache License 2.0](LICENSE) 和[第三方声明](THIRD_PARTY_NOTICES.md)。模型权重和基础镜像由各自发布方提供。
